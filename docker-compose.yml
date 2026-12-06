@@ -1,0 +1,163 @@
+services:
+  teams-jitsi-web:
+    image: jitsi/web:stable-10888
+    restart: always
+    ports:
+      - "8083:80"
+      - "8444:443"
+    env_file:
+      - ./jitsi.env
+    volumes:
+      - teams_jitsi_web_config:/config
+      - teams_jitsi_web_transcripts:/usr/share/jitsi-meet/transcripts
+      - ./jitsi/web/custom-config.js:/config/custom-config.js:ro
+      - ./jitsi/web/custom-interface_config.js:/config/custom-interface_config.js:ro
+      - ./jitsi/web/body.html:/usr/share/jitsi-meet/body.html:ro
+      - ./jitsi/web/title.html:/usr/share/jitsi-meet/title.html:ro
+      - ./jitsi/web/plugin.head.html:/usr/share/jitsi-meet/plugin.head.html:ro
+      - ./jitsi/web/xscale:/usr/share/jitsi-meet/static/xscale:ro
+      - ./jitsi/web/nginx-custom/xscale-cleanup.conf:/config/nginx-custom/xscale-cleanup.conf:ro
+    depends_on:
+      - teams-prosody
+      - scheduler
+
+  scheduler:
+    build:
+      context: ./scheduler
+    restart: always
+    depends_on:
+      scheduler-db:
+        condition: service_healthy
+    environment:
+      SCHEDULER_DB: /data/scheduler.sqlite3
+      BOOKING_DATABASE_URL: postgresql://scheduler_user:CHANGE_ME@scheduler-db:5432/scheduler
+      PUBLIC_BASE_URL: https://teams.solucionesunifix.cl
+      SCHEDULE_INTERNAL_TO: soporte@unifix.cl
+      SCHEDULE_INTERNAL_CC: daniel.jeldres@unifix.cl
+      SMTP_HOST: ${SMTP_HOST:-mail.unifix.cl}
+      SMTP_PORT: ${SMTP_PORT:-587}
+      SMTP_USER: ${SMTP_USER:-soporte@unifix.cl}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      SMTP_FROM: ${SMTP_FROM:-soporte@unifix.cl}
+      SMTP_TLS: ${SMTP_TLS:-true}
+    volumes:
+      - scheduler_data:/data
+
+  scheduler-db:
+    image: postgres:15-alpine
+    restart: always
+    environment:
+      POSTGRES_DB: scheduler
+      POSTGRES_USER: scheduler_user
+      POSTGRES_PASSWORD: ${BOOKING_DB_PASSWORD}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scheduler_user -d scheduler"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - scheduler_db_data:/var/lib/postgresql/data
+
+  musicbot:
+    build:
+      context: ./musicbot
+    restart: always
+    environment:
+      BASE_URL: https://teams.solucionesunifix.cl
+      SCHEDULER_BASE_URL: http://scheduler:8010
+      SCHEDULER_CONTROL_URL: http://scheduler:8010/music/control
+      BOT_DISPLAY_NAME: XScale Music Bot
+      BOT_POLL_MS: 2000
+      BOT_IDLE_MS: 90000
+      BOT_HEADLESS: "false"
+      BOT_AUTH_USER: musicbotsvc
+      BOT_AUTH_PASSWORD: CHANGE_ME
+    depends_on:
+      - scheduler
+
+  whiteboard:
+    image: jitsi/excalidraw-backend:2026.3.0
+    restart: always
+    depends_on:
+      - teams-jitsi-web
+    networks:
+      default:
+        aliases:
+          - whiteboard.meet.jitsi
+
+  jibri:
+    image: jitsi/jibri:stable-10888
+    restart: always
+    env_file:
+      - ./jitsi.env
+    environment:
+      CHROMIUM_FLAGS: "--no-sandbox --disable-setuid-sandbox --disable-dev-shm-usage --ignore-certificate-errors"
+      DISPLAY: ":0"
+      XMPP_RECORDER_DOMAIN: recorder.teams.solucionesunifix.cl
+      XMPP_HIDDEN_DOMAIN: hidden.teams.solucionesunifix.cl
+      JIBRI_RECORDER_USER: recorder
+      JIBRI_XMPP_USER: jibri
+      JIBRI_BREWERY_MUC: jibribrewery
+      JIBRI_RECORDING_DIR: /config/recordings
+      JIBRI_FINALIZE_RECORDING_SCRIPT_PATH: /config/finalize.sh
+      XMPP_TRUST_ALL_CERTS: "1"
+      IGNORE_CERTIFICATE_ERRORS: "1"
+    volumes:
+      - ./jibri:/config
+    shm_size: "2gb"
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - seccomp:unconfined
+    depends_on:
+      - teams-jicofo
+
+  teams-prosody:
+    image: jitsi/prosody:stable-10888
+    restart: always
+    env_file:
+      - ./jitsi.env
+    volumes:
+      - teams_jitsi_prosody_config:/config
+      - teams_jitsi_prosody_data:/var/lib/prosody
+      - ./prosody/jitsi-meet.cfg.lua:/config/conf.d/jitsi-meet.cfg.lua:ro
+    ports:
+      - "5223:5222"
+
+  teams-jicofo:
+    image: jitsi/jicofo:stable-10888
+    restart: always
+    env_file:
+      - ./jitsi.env
+    volumes:
+      - teams_jicofo_config:/config
+    depends_on:
+      - teams-prosody
+      - musicbot
+
+  teams-jvb:
+    image: jitsi/jvb:stable-10888
+    restart: always
+    env_file:
+      - ./jitsi.env
+    ports:
+      - "10000:10000/udp"
+      - "4443:4443"
+    volumes:
+      - teams_jvb_config:/config
+      - teams_jvb_data:/var/lib/jitsi-videobridge
+      - teams_jvb_logs:/var/log/jitsi
+    depends_on:
+      - teams-prosody
+
+volumes:
+  scheduler_data:
+  scheduler_db_data:
+  teams_jitsi_web_config:
+  teams_jitsi_web_transcripts:
+  teams_jitsi_prosody_config:
+  teams_jitsi_prosody_data:
+  teams_jicofo_config:
+  teams_jvb_config:
+  teams_jvb_data:
+  teams_jvb_logs:
